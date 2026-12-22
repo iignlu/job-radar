@@ -7,7 +7,9 @@ because "why was this dropped" is the question you actually ask when tuning.
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 
 from . import config
 
@@ -62,6 +64,40 @@ def min_years_required(text: str) -> int:
     return min(found) if found else 0
 
 
+@lru_cache(maxsize=None)
+def _word_re(term: str) -> re.Pattern:
+    """Whole-word pattern for `term`.
+
+    A boundary is only required where the term itself starts or ends in a word
+    character, so ".net" still matches "ASP.NET" and "c#" still matches "C#,".
+    """
+    left = r"(?<!\w)" if re.match(r"\w", term) else ""
+    right = r"(?!\w)" if re.search(r"\w$", term) else ""
+    return re.compile(left + re.escape(term) + right)
+
+
+def _words_in(terms, title: str) -> list:
+    """The `terms` appearing in `title` as whole words, in list order.
+
+    NFKC first: some postings are titled in styled Unicode (𝗗𝗘𝗩𝗘𝗟𝗢𝗣𝗘𝗥), which
+    looks like letters and compares equal to none of them.
+    """
+    text = unicodedata.normalize("NFKC", title or "").lower()
+    return [term for term in terms if _word_re(term).search(text)]
+
+
+def pick_reason(job) -> str | None:
+    """Why this already-accepted job is a pick, or None when it is not one.
+
+    Title-only, for the same reason layer 5 is: LinkedIn alerts carry no
+    description at all, and they are where most matches come from.
+    """
+    hits = _words_in(config.PICK_TITLE, job.title)
+    if not hits or _words_in(config.PICK_SKIP, job.title):
+        return None
+    return ", ".join(hits[:4])
+
+
 def evaluate(job, trust_source: bool = False) -> Verdict:
     """Run the filter layers against a Job.
 
@@ -78,6 +114,9 @@ def evaluate(job, trust_source: bool = False) -> Verdict:
     for term in config.EXCLUDE_TITLE:
         if term in title:
             return Verdict(False, f"title contains excluded term '{term}'")
+    senior = _words_in(config.EXCLUDE_TITLE_WORDS, job.title)
+    if senior:
+        return Verdict(False, f"title contains excluded term '{senior[0]}'")
 
     # Layer 2 — freshness. Costs one date parse, so it runs before any
     # description scanning. An unknown date passes: absence of a timestamp is

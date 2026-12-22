@@ -485,6 +485,54 @@ check("the URL appears as plain text in the body",
 check("the primary link is not wrapped in an anchor",
       '<a href="https://elm.sa/careers/12"' not in _msg, _msg)
 
+# --- whole-word seniority -------------------------------------------------
+# Real titles that reached the group despite the "nothing senior" rule, and
+# the ones a substring version of the same terms would have wrongly dropped.
+for _title in ("Practice Head(AI/Data)", "Co-founder & CTO", "Sr Analyst I ERP",
+               "Technology Innovation Mgr.", "Cluster IT supervisor"):
+    check(f"senior title is dropped: {_title}",
+          not evaluate(job(_title, source="linkedin-email"), trust_source=True).accepted)
+for _title in ("Data Center Engineer (Contractor)", "Talend Developer - SSRS & Power BI"):
+    _v = evaluate(job(_title, source="linkedin-email"), trust_source=True)
+    check(f"'cto'/'sr' inside a word is not senior: {_title}", _v.accepted, _v.reason)
+
+# --- picks ----------------------------------------------------------------
+from jobradar.filters import pick_reason  # noqa: E402
+
+for _title in ("Full Stack Developer", "Dot Net Back End Developer", "AI/ML Engineer",
+               ".Net Technical Consultant", "ASP.NET Developer", "C# Developer",
+               "Forward Deployed Engineer - AI", "Fraud Analyst (Data Analyst)",
+               "AI-First Developer (Internal Tools & Automation)",
+               "مطور حلول الذكاء الاصطناعي", "𝗙𝗨𝗟𝗟 𝗦𝗧𝗔𝗖𝗞 𝗗𝗘𝗩𝗘𝗟𝗢𝗣𝗘𝗥"):
+    check(f"is a pick: {_title}", pick_reason(job(_title)))
+for _title in ("IT Support Specialist", "Network Engineer", "AI Engineer - Tamheer",
+               "Software Engineering Graduate", "AI Product Trainee",
+               "Oracle PL/SQL Developer", "AI Software Testing Engineer",
+               "Maintenance Planner", "SAP Junior Consultant"):
+    check(f"is not a pick: {_title}", pick_reason(job(_title)) is None,
+          str(pick_reason(job(_title))))
+
+# A pick is an extra private copy. The group must get every job either way, and
+# with no separate admin chat there must be no second copy at all.
+from jobradar import http as _http  # noqa: E402
+from jobradar.notify import Telegram  # noqa: E402
+
+_posts = []
+_real_post = _http.post_json
+_http.post_json = lambda url, payload, **kw: _posts.append(payload) or {}
+try:
+    _split = Telegram("tok", "@group", admin_chat_id="42", pause=0)
+    _split.send_job(job("Full Stack Developer"), "why")
+    _split.send_pick(job("Full Stack Developer"), "why")
+finally:
+    _http.post_json = _real_post
+check("the group copy goes to the group", _posts[0]["chat_id"] == "@group")
+check("the pick goes to the admin chat only", _posts[1]["chat_id"] == "42")
+check("the group copy does not mention the profile",
+      "profile" not in _posts[0]["text"], _posts[0]["text"])
+check("a separate admin chat enables picks", _split.has_private_lane)
+check("no admin chat means no picks", not Telegram("tok", "@group").has_private_lane)
+
 
 if __name__ == "__main__":
     passed = sum(1 for ok, _, _ in _results if ok)

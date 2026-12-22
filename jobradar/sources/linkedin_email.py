@@ -35,6 +35,8 @@ _JOB_LINK_RE = re.compile(r"https?://[^\s\"'<>]*?/jobs/view/(\d+)[^\s\"'<>]*")
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"[ \t\xa0]+")
 
+IMAP_TIMEOUT_SECONDS = 60
+
 # Anchor text that is chrome, not a job title.
 _NON_TITLES = {
     "see job", "view job", "apply", "apply now", "see all jobs", "view all",
@@ -99,7 +101,11 @@ class LinkedInEmailSource(Source):
         from datetime import datetime, timedelta
 
         since = (datetime.now() - timedelta(days=self.days)).strftime("%d-%b-%Y")
-        connection = imaplib.IMAP4_SSL(self.host)
+        # imaplib waits forever by default. Seen live: Gmail stopped answering
+        # mid-fetch and the run hung, holding the concurrency slot that every
+        # scheduled run needs. Losing one read is fine; the next run covers the
+        # same seven days.
+        connection = imaplib.IMAP4_SSL(self.host, timeout=IMAP_TIMEOUT_SECONDS)
         try:
             connection.login(self.user, self.password)
             connection.select(self.mailbox, readonly=True)
