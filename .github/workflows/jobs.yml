@@ -90,6 +90,9 @@ concurrency:
 jobs:
   alert:
     runs-on: ubuntu-latest
+    # A normal run takes about a minute. GitHub's default is six hours, and
+    # runs queue behind each other, so one hang would silence a whole day.
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
