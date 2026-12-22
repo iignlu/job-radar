@@ -9,7 +9,7 @@ import argparse
 import html as _html
 
 from . import config, log
-from .filters import Verdict, evaluate
+from .filters import Verdict, evaluate, pick_reason
 from .notify import (
     ChatIdUnavailable, Telegram, check_chat, describe_bot, resolve_chat_id,
 )
@@ -216,6 +216,12 @@ def explain(jobs) -> None:
             print(f"  {(job.title or '?')[:58]:<58} [{job.source}]")
         if len(accepted) > 40:
             print(f"  ... and {len(accepted) - 40} more")
+
+    picks = [job for job in accepted if pick_reason(job)]
+    print()
+    print(f"PICKS: {len(picks)} of those would also go to the admin chat:")
+    for job in picks:
+        print(f"  {(job.title or '?')[:58]:<58} [{pick_reason(job)}]")
 
     print()
     print("Reading this: a large 'no software or data role in the title' count")
@@ -602,6 +608,15 @@ def main(argv=None) -> int:
             f"(cap is {limit} per run)."
         )
         _log.info("deferred %d match(es) to the next run", len(deferred))
+
+    # ---- picks -----------------------------------------------------------
+    # Only jobs the group actually received, so a retried send cannot produce
+    # the same pick twice. A pick that fails is logged and not retried: the job
+    # itself is already in the group, so all that is lost is the highlight.
+    if config.SEND_PICKS and telegram.has_private_lane:
+        picks = [(job, why) for job, _ in to_send if (why := pick_reason(job))]
+        landed = sum(telegram.send_pick(job, why) for job, why in picks)
+        _log.info("sent %d of %d pick(s) to the admin chat", landed, len(picks))
 
     # Everything we examined gets marked seen EXCEPT the deferred overflow.
     store.add_all(job.key for job, _ in to_send)

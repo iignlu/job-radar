@@ -389,3 +389,12 @@ class Telegram:
 
     def send_job(self, job, reason: str) -> bool:
         return self.send_raw(format_job(job, reason))
+
+    @property
+    def has_private_lane(self) -> bool:
+        """True when the admin chat is somewhere other than the shared one."""
+        return self.admin_chat_id != self.chat_id
+
+    def send_pick(self, job, reason: str) -> bool:
+        """Send one job to the admin chat as a personal pick."""
+        return self.send_admin("⭐ <b>Fits your profile</b>\n\n" + format_job(job, reason))

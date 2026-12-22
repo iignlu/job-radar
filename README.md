@@ -282,6 +282,16 @@ still apply, because those express what *you* will accept and no upstream
 search knows them. Dedup and the per-run cap also still apply, so a
 pre-filtered source cannot spam you.
 
+### Picks
+
+A shared group and the person running the bot want different things. The group
+stays broad; **picks** are an extra copy of the few jobs that fit one profile,
+sent only to `TELEGRAM_ADMIN_CHAT_ID`. Nothing is removed from the group.
+
+A pick needs a term from `PICK_TITLE` in its title and none from `PICK_SKIP`,
+both matched as whole words. Set `SEND_PICKS = False` to turn it off. With no
+admin chat configured, or one equal to `TELEGRAM_CHAT_ID`, there are no picks.
+
 ---
 
 ## Message format

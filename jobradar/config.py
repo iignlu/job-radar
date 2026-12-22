@@ -289,6 +289,12 @@ EXCLUDE_TITLE = [
     "process engineer", "maintenance engineer", "petroleum",
 ]
 
+# Same purpose, matched as WHOLE WORDS. These are too short to be substrings:
+# "cto" is inside "contractor" and "sr" inside "ssrs". Each one is here because
+# it reached the group: "Practice Head(AI/Data)", "Co-founder & CTO",
+# "Technology Innovation Mgr.", "Sr Analyst I ERP", "Cluster IT supervisor".
+EXCLUDE_TITLE_WORDS = ["head", "cto", "mgr", "sr", "supervisor", "co-founder"]
+
 # Checked against the description. Catches the postings that pass the title
 # check but demand a decade of experience in the body.
 EXCLUDE_BODY = [
@@ -298,6 +304,52 @@ EXCLUDE_BODY = [
 
 # Anything demanding strictly more than this many years is dropped.
 MAX_YEARS_EXPERIENCE = 3
+
+# --------------------------------------------------------------------------
+# Picks — a second, narrower lane for the person who runs the bot
+# --------------------------------------------------------------------------
+#
+# The group and its owner want different things. The group is people at every
+# stage, so it stays broad: support, networks, security, Tamheer placements.
+# The owner wants the few that fit one stack. Narrowing the shared filter to
+# serve one reader would take jobs away from everyone else, so picks are an
+# extra copy sent to TELEGRAM_ADMIN_CHAT_ID instead. Nothing is removed from
+# the group, and with no separate admin chat configured this does nothing.
+SEND_PICKS = True
+
+# Whole-word match against the title. A pick needs one of these...
+PICK_TITLE = [
+    # software
+    "software engineer", "software developer", "software development",
+    "software engineering", "full stack", "full-stack", "fullstack",
+    "backend", "back-end", "back end", "frontend", "front-end", "front end",
+    "web developer", "api engineer", "react", "laravel", ".net", "dot net",
+    "c#", "php", "python", "javascript", "typescript", "node.js",
+    # applied AI
+    "ai", "artificial intelligence", "machine learning", "ml engineer",
+    "llm", "genai", "generative ai", "nlp", "agentic", "forward deployed",
+    # data, where it means SQL / pandas / Power BI
+    "data engineer", "data analyst", "data scientist", "power bi",
+    "bi developer", "analytics engineer",
+    # Arabic
+    "مطور", "مبرمج", "مهندس برمجيات", "الذكاء الاصطناعي", "ذكاء اصطناعي",
+    "تحليل بيانات", "محلل بيانات", "مهندس بيانات",
+]
+
+# ...and none of these.
+PICK_SKIP = [
+    # entry programmes: aimed at people who have not started working yet
+    "trainee", "intern", "internship", "co-op", "coop", "apprentice",
+    "tamheer", "graduate", "graduates", "fresh", "fresher",
+    "تمهير", "متدرب", "حديث التخرج",
+    # a matching word on a different job
+    "researcher", "strategy", "governance",
+    "support", "quality", "qa", "test", "testing", "tester", "security",
+    "cybersecurity", "business analyst", "جودة",
+    # products that are a career of their own
+    "oracle", "sap", "abap", "erp", "erpnext", "teradata", "talend",
+    "incorta", "kony", "salesforce",
+]
 
 # Drop postings older than this many days. 0 disables the check.
 #
