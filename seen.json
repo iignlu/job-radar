@@ -1,6 +1,6 @@
 {
-  "updated": "2026-12-22T09:07:53+00:00",
-  "count": 2022,
+  "updated": "2026-12-22T17:36:01+00:00",
+  "count": 2027,
   "chat_id": "@A_jobradar",
   "silent_runs": 0,
   "keys": [
@@ -2025,6 +2025,11 @@
     "ats:greenhouse:tamara:5085861101",
     "ats:greenhouse:tamara:5085864101",
     "linkedin-email:4504813116",
-    "linkedin-email:4503646883"
+    "linkedin-email:4503646883",
+    "ats:workable:lucidya:625EB60015",
+    "ats:workable:lucidya:7B69D1C416",
+    "ats:greenhouse:tamara:5074103101",
+    "ats:greenhouse:tamara:5087146101",
+    "ats:greenhouse:tamara:5085172101"
   ]
 }
