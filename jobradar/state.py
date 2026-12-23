@@ -6,6 +6,7 @@ history doubles as an audit log of what the bot noticed and when.
 """
 
 import json
+import os
 from pathlib import Path
 
 from . import log
@@ -38,6 +39,10 @@ class SeenStore:
         # system. Counting silence lets cli.py break it deliberately.
         self.silent_runs: int = 0
 
+        # When the previous run saved, as written. A run compares this with the
+        # current time to know how long the silence it is ending lasted.
+        self.updated: str = ""
+
         # first_run drives the "do not spam on day one" branch in cli.py.
         # A corrupt file counts as a first run: we cannot tell what was already
         # sent, and re-arming quietly beats firing fifty notifications.
@@ -59,6 +64,7 @@ class SeenStore:
         self.keys = [str(k) for k in keys]
         self._index = set(self.keys)
         self.chat_id = str(payload.get("chat_id") or "")
+        self.updated = str(payload.get("updated") or "")
         try:
             self.silent_runs = max(0, int(payload.get("silent_runs") or 0))
         except (TypeError, ValueError):
@@ -92,6 +98,12 @@ class SeenStore:
             _log.info("trimmed %d oldest key(s) to stay under %d", dropped, self.max_keys)
 
     def save(self) -> None:
+        """Write the file so that being killed midway cannot corrupt it.
+
+        This runs after every message, so it will eventually be interrupted. A
+        half-written file would read as a first run, which marks every posting
+        seen without sending any. Replacing a finished temporary file is atomic.
+        """
         from datetime import datetime, timezone
 
         self._trim()
@@ -105,7 +117,9 @@ class SeenStore:
             "keys": self.keys,
         }
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
+        partial = self.path.with_name(self.path.name + ".tmp")
+        partial.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
-        _log.info("saved %d key(s) to %s", len(self.keys), self.path)
+        os.replace(partial, self.path)
+        _log.debug("saved %d key(s) to %s", len(self.keys), self.path)

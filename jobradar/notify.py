@@ -340,6 +340,7 @@ class Telegram:
         self.dry_run = dry_run
         self.pause = pause
         self.sent = 0
+        self._not_before = 0.0
 
     def _send(self, body: str, target: str, label: str) -> bool:
         body = with_signature(body)
@@ -356,6 +357,13 @@ class Telegram:
             _log.error("cannot send: TELEGRAM_TOKEN or TELEGRAM_CHAT_ID missing")
             return False
 
+        # Wait before a message, not after one. The caller records each delivery
+        # as soon as this returns, so a pause at the end would leave a message
+        # sent but unrecorded for most of the batch.
+        wait = self._not_before - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+
         try:
             http.post_json(
                 API_TEMPLATE.format(token=self.token),
@@ -371,7 +379,7 @@ class Telegram:
             return False
 
         self.sent += 1
-        time.sleep(self.pause)
+        self._not_before = time.monotonic() + self.pause
         return True
 
     def send_raw(self, body: str) -> bool:

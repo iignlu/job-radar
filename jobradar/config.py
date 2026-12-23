@@ -461,10 +461,11 @@ SCHEDULE_HUMAN = "several times each morning and midday, Sunday–Thursday"
 # workflow runs on its own schedule and checks how long ago the state file was
 # last written; anything past this is silence that has gone on too long.
 #
-# 20 hours, checked late in the working day. The threshold is generous on
-# purpose, because GitHub's delay is variable: a perfectly healthy day can
-# show a 14-hour-old state file if only the first slot ran and the watchdog
-# itself fired late. A tighter bound would raise false alarms, and an alarm
+# 20 hours, not counting Friday and Saturday. Each run also compares itself with
+# this figure and reports the silence it has just ended. The threshold is
+# generous on purpose, because GitHub's delay is variable: a perfectly healthy
+# day can show a 14-hour-old state file if only the first slot ran and the
+# watchdog itself fired late. A tighter bound would raise false alarms, and an alarm
 # that cries wolf gets ignored — which is the exact failure this exists to
 # prevent. 20 hours still catches the thing worth catching: a whole working
 # day with no successful run. A single dropped slot is not an outage, because

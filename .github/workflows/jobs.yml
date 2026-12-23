@@ -14,22 +14,18 @@ on:
     # 02:17, 04:17, 06:17, 08:17 and 10:17 UTC, Sunday–Thursday.
     # Saudi Arabia is UTC+3, so 05:17 to 13:17 local.
     #
-    # Five slots, all in the first half of the day, for one reason: GitHub's
-    # free scheduled runs are neither punctual nor reliable, and two different
-    # 3-slot schedules both failed, in opposite ways.
+    # These are requested times. GitHub's free scheduler drops and delays runs,
+    # so what lands is different. Measured 7 October - 22 December 2026:
     #
-    #     hours 06/11/16   delays of 3.5-6.3h; the last slot landed 01:42 local
-    #     hours 03/06/09   landed inside working hours, but 0-1 slots fired
+    #   - 89 of 275 slots ran, about 1.6 a day, usually hours late.
+    #   - 11 of those 89 started between 21:00 and 06:00 Riyadh. Stopping at
+    #     10:17 UTC makes night runs less common; it does not prevent them.
     #
-    # Measured 27 September - 6 October. Tuning three slots cannot fix this: a
-    # single slot is a coin flip, and whichever hour it is given, it is either
-    # dropped or late. Five slots is the fix — if GitHub drops half of them,
-    # three still land, and the day is covered rather than resting on one run.
-    #
-    # Why they stop at 10:17 UTC: the worst delay observed is about 6.5 hours,
-    # so the LAST slot can still arrive by roughly 16:47 local. Nothing here
-    # can land at night, which is the failure that started all of this. Early
-    # is harmless — a notification waits — while late is the whole problem.
+    # Adding slots is not the fix. Going from 3 to 5 moved the number of runs
+    # that actually land from 1.5 to 1.6 a day, which suggests the limit is how
+    # often GitHub serves this workflow, not how often it is asked. A dropped
+    # slot delays matches but never loses them: unsent jobs are not marked
+    # seen.
     #
     # Minute :17 rather than :00 because minute 0 is the most contended minute
     # of the hour and queues longest.
@@ -52,10 +48,6 @@ on:
         description: "Max messages this run (blank = config default)"
         type: string
         default: ""
-      dump_linkedin:
-        description: "Inspect LinkedIn alert emails instead of running (diagnostic)"
-        type: boolean
-        default: false
       check_chat:
         description: "Verify the bot can post to this chat/channel, e.g. @mychannel (diagnostic)"
         type: string
@@ -90,21 +82,27 @@ concurrency:
 jobs:
   alert:
     runs-on: ubuntu-latest
-    # A normal run takes about a minute. GitHub's default is six hours, and
-    # runs queue behind each other, so one hang would silence a whole day.
+    # GitHub's default is six hours, and runs queue behind each other, so one
+    # hang would silence a whole day. This is only the backstop: hitting it
+    # CANCELS the job, so the run step has its own shorter limit below.
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
       # No install step: the project is standard-library-only by design.
 
+      # A normal run takes about a minute; the slowest seen took six and a half.
+      # Hitting a STEP limit counts as a failure, which leaves four minutes for
+      # the two steps after it to save state and raise the alarm.
       - name: Run job-radar
+        id: run
+        timeout-minutes: 11
         env:
           RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
@@ -119,7 +117,6 @@ jobs:
           # Empty on scheduled runs, so config.py stays the source of truth.
           DATE_POSTED: ${{ inputs.date_posted }}
           LIMIT: ${{ inputs.limit }}
-          DUMP_LINKEDIN: ${{ inputs.dump_linkedin }}
           PROBE_JSEARCH: ${{ inputs.probe_jsearch }}
           CHECK_CHAT: ${{ inputs.check_chat }}
           SAY: ${{ inputs.say }}
@@ -153,7 +150,6 @@ jobs:
 
           args=""
           [ "${EXPLAIN:-}" = "true" ] && args="--explain"
-          [ "${DUMP_LINKEDIN:-}" = "true" ] && args="--dump-linkedin"
           [ "${PROBE_JSEARCH:-}" = "true" ] && args="--probe-jsearch"
           [ -n "${CHECK_CHAT:-}" ] && args="--check-chat $CHECK_CHAT"
           if [ -z "$args" ]; then
@@ -161,51 +157,22 @@ jobs:
             [ -n "${LIMIT:-}" ] && args="$args --limit $LIMIT"
           fi
           echo "running: python -m jobradar $args"
-          python -m jobradar $args
+          code=0
+          python -m jobradar $args || code=$?
+          # Read by the failure report. A run killed by the time limit never
+          # reaches this line, and that absence is how the report can tell.
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit "$code"
 
-      # If the run above died, the bot cannot tell you — it died before the
-      # part that sends messages. So the workflow tells you instead, with curl
-      # rather than Python, so a syntax error or a crashed interpreter cannot
-      # take the alarm down with it.
+      # Before the failure report, so that failing to save is itself reported.
       #
-      # Goes to TELEGRAM_ADMIN_CHAT_ID when set, so that pointing
-      # TELEGRAM_CHAT_ID at a shared channel does not broadcast "run FAILED"
-      # to everyone subscribed to it. Falls back to the main chat id, then to
-      # the one cached in seen.json, so the alarm still works in exactly the
-      # situation that caused the first outage.
-      # Only for real alert runs. A diagnostic that reports a problem is doing
-      # its job, not suffering an outage, and "run FAILED — no jobs were sent"
-      # is actively misleading when nothing was meant to be sent.
-      - name: Report failure to Telegram
-        if: failure() && inputs.check_chat == '' && inputs.say == '' && inputs.probe_jsearch != true && inputs.probe_ats != true && inputs.explain != true && inputs.dump_linkedin != true
-        env:
-          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set +e
-          CHAT="${TELEGRAM_ADMIN_CHAT_ID:-${TELEGRAM_CHAT_ID:-}}"
-          if [ -z "$CHAT" ] && [ -f seen.json ]; then
-            CHAT=$(python -c "import json;print(json.load(open('seen.json')).get('chat_id',''))" 2>/dev/null)
-          fi
-          if [ -z "${TELEGRAM_TOKEN:-}" ] || [ -z "$CHAT" ]; then
-            echo "no Telegram credentials available - cannot report failure"
-            exit 0
-          fi
-          curl -sS -X POST \
-            "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
-            -d "chat_id=${CHAT}" \
-            -d "disable_web_page_preview=true" \
-            --data-urlencode "text=🔴 job-radar run FAILED — no jobs were sent this run. Nothing is lost: unsent matches are not marked seen and will arrive on the next successful run. Details: ${RUN_URL}" \
-            >/dev/null
-          echo "failure reported to Telegram"
-
-      # Runs even when the step above failed. A run that delivers nine of ten
-      # messages exits non-zero on purpose, and skipping the commit then would
-      # forget the nine and send them all again next time.
+      # always(), because the bot records each message as it is delivered: a run
+      # that was stopped or cancelled halfway still has progress worth keeping,
+      # and losing it would send those jobs again.
       - name: Commit seen.json
-        if: ${{ !cancelled() }}
+        id: save
+        if: always() && steps.run.outcome != 'skipped'
+        timeout-minutes: 2
         run: |
           set -euo pipefail
 
@@ -222,5 +189,71 @@ jobs:
 
           # Another run may have pushed while this one was talking to the API.
           # --autostash keeps the rebase clean if anything else is dirty.
-          git pull --rebase --autostash
-          git push
+          for attempt in 1 2 3; do
+            if git pull --rebase --autostash && git push; then
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            echo "push attempt $attempt failed"
+            sleep 5
+          done
+          echo "could not push seen.json"
+          exit 1
+
+      # If the run died, the bot cannot tell you — it died before the part that
+      # sends messages. So the workflow tells you instead, with curl rather
+      # than Python, so a syntax error or a crashed interpreter cannot take the
+      # alarm down with it.
+      #
+      # Goes to TELEGRAM_ADMIN_CHAT_ID when set, so that pointing
+      # TELEGRAM_CHAT_ID at a shared channel does not broadcast "run FAILED"
+      # to everyone subscribed to it. Falls back to the main chat id, then to
+      # the one cached in seen.json, so the alarm still works in exactly the
+      # situation that caused the first outage.
+      #
+      # Only for real alert runs. A diagnostic that reports a problem is doing
+      # its job, not suffering an outage, and "run FAILED — no jobs were sent"
+      # is actively misleading when nothing was meant to be sent.
+      - name: Report failure to Telegram
+        if: (failure() || cancelled()) && inputs.check_chat == '' && inputs.say == '' && inputs.probe_jsearch != true && inputs.probe_ats != true && inputs.explain != true
+        timeout-minutes: 1
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_OUTCOME: ${{ steps.run.outcome }}
+          RUN_CODE: ${{ steps.run.outputs.code }}
+          SAVE_OUTCOME: ${{ steps.save.outcome }}
+        run: |
+          set +e
+
+          if [ "$SAVE_OUTCOME" = "failure" ]; then
+            TEXT="🔴 job-radar could not save its memory (seen.json). Jobs sent this run may be sent again next time. Details: ${RUN_URL}"
+          elif [ "$RUN_CODE" = "3" ]; then
+            echo "a source failed and the bot has already reported it"
+            exit 0
+          elif [ "$RUN_OUTCOME" != "skipped" ] && [ -z "$RUN_CODE" ]; then
+            TEXT="🔴 job-radar run was STOPPED before it finished (time limit, or cancelled). Jobs already sent are recorded; the rest arrive on the next successful run. Details: ${RUN_URL}"
+          else
+            TEXT="🔴 job-radar run FAILED — no jobs were sent this run. Nothing is lost: unsent matches are not marked seen and will arrive on the next successful run. Details: ${RUN_URL}"
+          fi
+
+          CHAT="${TELEGRAM_ADMIN_CHAT_ID:-${TELEGRAM_CHAT_ID:-}}"
+          if [ -z "$CHAT" ] && [ -f seen.json ]; then
+            CHAT=$(python -c "import json;print(json.load(open('seen.json')).get('chat_id',''))" 2>/dev/null)
+          fi
+          if [ -z "${TELEGRAM_TOKEN:-}" ] || [ -z "$CHAT" ]; then
+            echo "no Telegram credentials available - cannot report failure"
+            exit 0
+          fi
+          if curl -sSf --max-time 15 --retry 2 -X POST \
+            "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
+            -d "chat_id=${CHAT}" \
+            -d "disable_web_page_preview=true" \
+            --data-urlencode "text=${TEXT}" \
+            >/dev/null; then
+            echo "failure reported to Telegram"
+          else
+            echo "::error::could not report the failure to Telegram"
+          fi

@@ -7,19 +7,27 @@ and the overflow deferral.
 
 import argparse
 import html as _html
+import os
+from datetime import datetime, timezone
 
 from . import config, log
 from .filters import Verdict, evaluate, pick_reason
+from .liveness import parse_stamp, working_silence_hours
 from .notify import (
     ChatIdUnavailable, Telegram, check_chat, describe_bot, resolve_chat_id,
 )
 from .sources.ats import ATSSource
+from .sources.base import SourceError
 from .sources.demo import DemoSource
 from .sources.linkedin_email import from_config as linkedin_from_config
 from .sources.jsearch import JSearchSource
 from .state import SeenStore
 
 _log = log.get(__name__)
+
+# The run did its work but a source was down, and the admin has been told why.
+# Distinct from 1 so the workflow does not send a second, vaguer alarm.
+EXIT_SOURCE_FAILED = 3
 
 DATE_CHOICES = ["all", "today", "3days", "week", "month"]
 
@@ -274,6 +282,34 @@ def heartbeat_message(silent_runs: int, examined: int, yields) -> str:
     )
 
 
+def source_failure_message(failures) -> str:
+    """Tell the admin which source is down, why, and what to do about it."""
+    lines = ["🔴 <b>A job source could not be read</b>"]
+    for name, exc in failures:
+        lines.append(f"<b>{_html.escape(name)}</b>: {_html.escape(str(exc))}")
+        advice = getattr(exc, "advice", "")
+        if advice:
+            lines.append(_html.escape(advice))
+    lines.append("The other sources still ran. This repeats on every run until "
+                 "it is fixed.")
+    return "\n\n".join(lines)
+
+
+def resumed_message(hours: float) -> str:
+    """Report a long silence from the run that ended it.
+
+    The watchdog cannot do this reliably. It looks a couple of times a day, and
+    by its next look a late run has usually reset the clock: it missed all 18
+    of the gaps over the threshold between 7 October and 22 December 2026.
+    """
+    return (
+        f"🟡 <b>job-radar was quiet for {hours:.0f} hours</b>\n\n"
+        "No run finished in that time, not counting Friday and Saturday. The "
+        "usual cause is GitHub delaying or dropping scheduled runs.\n\n"
+        "It is running again now, and matches from the gap are sent as normal."
+    )
+
+
 def _sort_key(pair):
     """Newest first. Postings with no timestamp sort last under reverse=True."""
     job, _verdict = pair
@@ -371,11 +407,22 @@ def main(argv=None) -> int:
         return doctor()
 
     if args.dump_linkedin:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            _log.error(
+                "--dump-linkedin is blocked on GitHub Actions. It prints the "
+                "contents of your email, and the logs of a public repository "
+                "are public. Run it on your own computer."
+            )
+            return 2
         source = linkedin_from_config(dump=True)
         if not source:
             _log.error("IMAP_USER and IMAP_PASSWORD are not set — nothing to read")
             return 2
-        found = source.fetch()
+        try:
+            found = source.fetch()
+        except SourceError as exc:
+            _log.error("%s. %s", exc, exc.advice)
+            return 1
         _log.info("extracted %d posting(s)", len(found))
         for job in found[:15]:
             print(f"  {job.native_id}  {job.title}")
@@ -483,6 +530,7 @@ def main(argv=None) -> int:
     fetched = []
     budget = 0
     yields: list[tuple[str, int | None]] = []
+    failures: list[tuple[str, Exception]] = []
     for source in sources:
         budget += source.request_cost
         try:
@@ -490,6 +538,7 @@ def main(argv=None) -> int:
         except Exception as exc:
             _log.error("source %s failed entirely: %s", source.name, exc)
             yields.append((source.name, None))
+            failures.append((source.name, exc))
             continue
         fetched.extend(postings)
         yields.append((source.name, len(postings)))
@@ -525,7 +574,25 @@ def main(argv=None) -> int:
 
     if args.explain:
         explain(jobs)
-        return 0
+        for name, exc in failures:
+            print(f"INCOMPLETE: {name} could not be read, so none of its "
+                  f"postings are counted above: {exc}")
+        return 1 if failures else 0
+
+    # ---- health ----------------------------------------------------------
+    # Before delivery, so that a run cut short has still said what is wrong.
+    if not (args.dry_run or args.demo):
+        previous = parse_stamp(store.updated)
+        quiet = (working_silence_hours(previous, datetime.now(timezone.utc))
+                 if previous else 0)
+        if quiet > config.WATCHDOG_MAX_SILENCE_HOURS:
+            telegram.send_admin(resumed_message(quiet))
+            _log.warning("this run ends %.1fh of silence", quiet)
+
+    outcome = 0
+    if failures:
+        told = telegram.send_admin(source_failure_message(failures))
+        outcome = EXIT_SOURCE_FAILED if told else 1
 
     # ---- first run -------------------------------------------------------
     # CRITICAL: on a first run every posting in the window looks "new", so
@@ -547,7 +614,7 @@ def main(argv=None) -> int:
         else:
             _log.info("dry run — state not written")
         _log.info("first run complete: %d seen, %d would have matched", len(jobs), matched)
-        return 0
+        return outcome
 
     # ---- filter ----------------------------------------------------------
     fresh = [job for job in jobs if job.key not in store]
@@ -589,6 +656,11 @@ def main(argv=None) -> int:
     for job, verdict in attempted:
         if telegram.send_job(job, verdict.reason):
             to_send.append((job, verdict))
+            # Recorded one at a time, so a run killed here repeats at most the
+            # message in flight rather than the whole batch.
+            store.add(job.key)
+            if not args.dry_run:
+                store.save()
         else:
             undelivered += 1
 
@@ -619,7 +691,7 @@ def main(argv=None) -> int:
         _log.info("sent %d of %d pick(s) to the admin chat", landed, len(picks))
 
     # Everything we examined gets marked seen EXCEPT the deferred overflow.
-    store.add_all(job.key for job, _ in to_send)
+    # What was sent is already recorded, message by message, above.
     store.add_all(job.key for job, _ in rejected)
 
     # ---- heartbeat -------------------------------------------------------
@@ -638,9 +710,10 @@ def main(argv=None) -> int:
         _log.info("dry run — state not written, nothing sent")
     else:
         store.save()
+        _log.info("saved %d key(s) to %s", len(store), store.path)
 
     _log.info("done: %d message(s) delivered", telegram.sent)
     # Non-zero on undelivered matches so the run goes red and the workflow's
     # failure step reports it. State is saved first: the successful sends are
     # recorded, the failed ones stay unseen for the next run.
-    return 1 if undelivered else 0
+    return 1 if undelivered else outcome
