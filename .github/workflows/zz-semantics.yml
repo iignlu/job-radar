@@ -1,0 +1,40 @@
+# TEMPORARY: measures how timeouts behave. Removed before merge.
+name: zz-semantics
+on:
+  push:
+    branches: [claude/job-radar-github-actions-k5iafv]
+permissions:
+  contents: write
+jobs:
+  step_timeout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.12"}
+      - name: push credentials survive the upgrade
+        run: git pull --rebase --autostash && git push --dry-run
+      - id: run
+        timeout-minutes: 1
+        run: |
+          python -c "import time; open('partial.txt','w').write('x'); time.sleep(100)"
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+      - if: always()
+        run: echo "ALWAYS ran outcome=${{ steps.run.outcome }} code=[${{ steps.run.outputs.code }}] file=$(cat partial.txt)"
+      - if: failure()
+        run: echo "FAILURE ran"
+      - if: cancelled()
+        run: echo "CANCELLED ran"
+  job_timeout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - id: run
+        run: sleep 100
+      - if: always()
+        run: echo "ALWAYS ran outcome=${{ steps.run.outcome }}"
+      - if: failure()
+        run: echo "FAILURE ran"
+      - if: cancelled()
+        run: echo "CANCELLED ran"
