@@ -29,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from jobradar import config, http, log  # noqa: E402
+from jobradar.liveness import is_night, parse_stamp, working_silence_hours  # noqa: E402
 
 _log = log.get("watchdog")
 
@@ -47,12 +48,10 @@ def last_updated(path: Path) -> datetime | None:
     if not raw:
         _log.error("%s has no 'updated' field", path)
         return None
-    try:
-        stamp = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-    except ValueError as exc:
-        _log.error("cannot parse 'updated' value %r: %s", raw, exc)
-        return None
-    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+    stamp = parse_stamp(raw)
+    if stamp is None:
+        _log.error("cannot parse 'updated' value %r", raw)
+    return stamp
 
 
 def chat_id() -> str:
@@ -91,7 +90,9 @@ def alert(body: str, dry_run: bool) -> bool:
         http.post_json(
             SEND_URL.format(token=token),
             {"chat_id": target, "text": body, "parse_mode": "HTML",
-             "disable_web_page_preview": True},
+             "disable_web_page_preview": True,
+             # GitHub often runs this hours late. Still deliver, but silently.
+             "disable_notification": is_night(datetime.now(timezone.utc))},
         )
     except http.HttpError as exc:
         _log.error("could not send watchdog alert: %s", exc)
@@ -122,11 +123,13 @@ def main(argv=None) -> int:
         )
         return 1
 
-    hours = (datetime.now(timezone.utc) - stamp).total_seconds() / 3600
-    _log.info("state file last written %.1fh ago (threshold %.1fh)",
-              hours, args.max_hours)
+    now = datetime.now(timezone.utc)
+    hours = (now - stamp).total_seconds() / 3600
+    counted = working_silence_hours(stamp, now)
+    _log.info("state file last written %.1fh ago, %.1fh without the weekend "
+              "(threshold %.1fh)", hours, counted, args.max_hours)
 
-    if hours <= args.max_hours:
+    if counted <= args.max_hours:
         print(f"OK — job-radar wrote state {hours:.1f}h ago")
         return 0
 

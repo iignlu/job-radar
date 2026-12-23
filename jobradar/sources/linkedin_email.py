@@ -22,10 +22,11 @@ import email
 import html as _html
 import imaplib
 import re
+import time
 from email.header import decode_header, make_header
 
 from .. import config, log
-from .base import Job, Source
+from .base import Job, Source, SourceError
 
 _log = log.get(__name__)
 
@@ -36,6 +37,15 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"[ \t\xa0]+")
 
 IMAP_TIMEOUT_SECONDS = 60
+
+# One retry, because a dropped connection is usually gone on the next attempt
+# and an alarm for every blip would soon be ignored. A refused login is not
+# retried: it will be refused again.
+IMAP_ATTEMPTS = 2
+IMAP_RETRY_PAUSE_SECONDS = 5
+
+# Login refusals that mean "later", not "wrong password".
+_TEMPORARY_LOGIN = ("UNAVAILABLE", "TOO MANY", "TRY AGAIN")
 
 # Anchor text that is chrome, not a job title.
 _NON_TITLES = {
@@ -53,6 +63,14 @@ _BADGES = [
 
 def _clean(text: str) -> str:
     return _WS_RE.sub(" ", text or "").strip()
+
+
+def _error_text(exc) -> str:
+    """imaplib puts raw bytes in its exceptions; make them readable."""
+    detail = exc.args[0] if exc.args else exc
+    if isinstance(detail, bytes):
+        detail = detail.decode("utf-8", "replace")
+    return _clean(str(detail))[:200] or type(exc).__name__
 
 
 def _sent_at(raw) -> str | None:
@@ -107,33 +125,81 @@ class LinkedInEmailSource(Source):
         # same seven days.
         connection = imaplib.IMAP4_SSL(self.host, timeout=IMAP_TIMEOUT_SECONDS)
         try:
-            connection.login(self.user, self.password)
-            connection.select(self.mailbox, readonly=True)
+            self._login(connection)
+
+            # select() reports a missing mailbox in its return value rather
+            # than by raising, so an unchecked call fails later and obscurely.
+            status, _ = connection.select(self.mailbox, readonly=True)
+            if status != "OK":
+                raise imaplib.IMAP4.error(f"cannot open mailbox {self.mailbox}")
 
             status, data = connection.search(
                 None, f'(FROM "{self.sender}" SINCE {since})'
             )
             if status != "OK":
-                _log.error("IMAP search failed: %s", status)
-                return
+                raise imaplib.IMAP4.error(f"search refused: {status}")
 
             ids = (data[0] or b"").split()
             _log.info("found %d LinkedIn alert message(s) in the last %d day(s)",
                       len(ids), self.days)
 
+            unreadable = 0
             for message_id in ids:
                 status, payload = connection.fetch(message_id, "(RFC822)")
                 if status != "OK" or not payload or not payload[0]:
+                    unreadable += 1
                     continue
                 message = email.message_from_bytes(payload[0][1])
                 yield (_decode(message.get("Subject")),
                        _sent_at(message.get("Date")),
                        self._body(message))
+            if unreadable:
+                _log.warning("%d of %d alert message(s) could not be fetched",
+                             unreadable, len(ids))
+                if unreadable == len(ids):
+                    raise imaplib.IMAP4.error("no alert message could be fetched")
         finally:
             try:
                 connection.logout()
             except Exception:
                 pass
+
+    def _login(self, connection) -> None:
+        try:
+            connection.login(self.user, self.password)
+        except imaplib.IMAP4.abort:
+            raise  # the connection dropped; says nothing about the password
+        except imaplib.IMAP4.error as exc:
+            reason = self._scrub(_error_text(exc))
+            if any(marker in reason.upper() for marker in _TEMPORARY_LOGIN):
+                raise
+            raise SourceError(
+                f"the mail server refused the login: {reason}",
+                "The App Password was probably revoked, which also happens when "
+                "the account password changes. Create a new one and update the "
+                "IMAP_PASSWORD secret.",
+            ) from exc
+
+    def _scrub(self, text: str) -> str:
+        """Drop the address: this text reaches public logs and a chat."""
+        return text.replace(self.user, "<mailbox>") if self.user else text
+
+    def _read_mailbox(self) -> list:
+        """Every recent alert message, or SourceError if it cannot be read."""
+        for attempt in range(1, IMAP_ATTEMPTS + 1):
+            try:
+                return list(self._messages())
+            except (imaplib.IMAP4.error, OSError) as exc:
+                reason = self._scrub(_error_text(exc))
+                if attempt == IMAP_ATTEMPTS:
+                    raise SourceError(
+                        f"the mailbox could not be read: {reason}",
+                        "This is often temporary. If it repeats on the next "
+                        "run, check that the mailbox still allows IMAP.",
+                    ) from exc
+                _log.warning("mailbox read failed (%s), retrying", reason)
+                time.sleep(IMAP_RETRY_PAUSE_SECONDS)
+        return []
 
     @staticmethod
     def _body(message) -> str:
@@ -217,14 +283,10 @@ class LinkedInEmailSource(Source):
 
     def fetch(self) -> list[Job]:
         jobs, total = [], 0
-        try:
-            messages = list(self._messages())
-        except imaplib.IMAP4.error as exc:
-            _log.error("IMAP login/select failed: %s", exc)
-            return []
-        except Exception as exc:
-            _log.error("could not read mailbox: %s", exc)
-            return []
+        messages = self._read_mailbox()
+        if not messages:
+            _log.info("the mailbox opened normally and holds no recent alert "
+                      "mail — nothing new, not a failure")
 
         for subject, sent_at, body in messages:
             postings = self._postings(body)
@@ -283,11 +345,11 @@ class LinkedInEmailSource(Source):
 
         _log.info("linkedin-email -> %d posting(s) from %d message(s)",
                   len(jobs), len(messages))
-        if messages and not jobs:
-            _log.error(
-                "read %d alert message(s) but extracted no postings — the mail "
-                "layout has probably changed. Run --dump-linkedin to inspect it.",
-                len(messages),
+        if messages and not jobs and not self.dump:
+            raise SourceError(
+                f"read {len(messages)} alert email(s) but found no jobs in them",
+                "LinkedIn has probably changed the email layout. Run "
+                "--dump-linkedin on your own computer to inspect it.",
             )
         return jobs
 

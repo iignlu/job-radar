@@ -12,18 +12,23 @@ name: watchdog
 
 on:
   schedule:
-    # 15:41 UTC (18:41 Riyadh), Sunday–Thursday: after the last alert slot
-    # (09:23 UTC) plus the 3-5 hours GitHub delays it by, so by now a healthy
-    # day has written state at least once. Deliberately NOT on the same cron
-    # as jobs.yml — a shared trigger is a shared failure — and on an
-    # off-the-hour minute for the same queueing reason.
+    # 08:41 and 15:41 UTC (11:41 and 18:41 Riyadh), Sunday–Thursday.
+    # Deliberately NOT on the same cron as jobs.yml — a shared trigger is a
+    # shared failure — and on an off-the-hour minute for the same queueing
+    # reason.
     #
-    # It asks "did a whole working day pass with no run?", not "was every slot
-    # on time". A single dropped slot costs nothing: unsent matches are never
-    # marked seen, so the next run delivers them. Alerting on that would cry
-    # wolf, and an alarm that cries wolf gets ignored -- which is exactly the
-    # failure this watchdog exists to prevent.
-    - cron: "41 15 * * 0-4"
+    # Twice, because once was not enough. With only the 15:41 check, all 18
+    # silences over the 20-hour threshold between 7 October and 22 December
+    # 2026 went unreported: the check looked before 20 hours had passed, and by
+    # its next look a late run had reset the clock. The morning check falls
+    # where those silences crossed the threshold. The bot also reports a long
+    # silence itself when it comes back, which does not depend on this
+    # schedule at all.
+    #
+    # It asks "has a working day's worth of hours passed with no run?", not
+    # "was every slot on time". A dropped slot costs nothing: unsent matches
+    # are never marked seen, so the next run delivers them.
+    - cron: "41 8,15 * * 0-4"
   workflow_dispatch:
 
 permissions:
@@ -32,12 +37,13 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 

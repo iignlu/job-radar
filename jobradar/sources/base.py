@@ -109,6 +109,19 @@ class Job:
         return self.city or self.country or ""
 
 
+class SourceError(Exception):
+    """The source could not be read, as opposed to having nothing to offer.
+
+    Raise this rather than returning []: an empty list means "looked, and there
+    was nothing", and the two must never look alike. `advice` is the next
+    action, written for whoever runs the bot.
+    """
+
+    def __init__(self, reason: str, advice: str = ""):
+        super().__init__(reason)
+        self.advice = advice
+
+
 class Source(ABC):
     """A place postings come from."""
 
@@ -119,7 +132,8 @@ class Source(ABC):
         """Return every posting this source currently offers.
 
         Implementations must be forgiving: one upstream hiccup should cost us
-        one query's results, never the whole run.
+        one query's results, never the whole run. When nothing at all could be
+        read, raise SourceError so the run reports it.
         """
 
     @property

@@ -114,8 +114,9 @@ the parser actually sees:
 python -m jobradar --dump-linkedin
 ```
 
-Run that one locally. It prints alert subjects and, when parsing fails, raw
-email markup, and the Actions logs of a public repo are public.
+It prints alert subjects and, when parsing fails, raw email markup. The Actions
+logs of a public repo are public, so the command refuses to run there: use your
+own computer.
 
 ### 4. Local config
 
@@ -209,13 +210,15 @@ Thursday (the Saudi working week):
 **Those are requested times, not delivery times.** GitHub's free scheduler drops
 and delays runs. From 7 October to 22 December 2026, 89 of 275 slots ran,
 usually one or two a day and often hours late; 11 of the 89 started after 21:00
-or overnight in Riyadh. That is why there are five slots. A dropped slot delays
+or overnight in Riyadh. Adding slots does not help: going from three to five
+moved the runs that actually land from 1.5 to 1.6 a day. A dropped slot delays
 matches rather than losing them, because nothing is marked seen until it is
 sent.
 
-A run normally takes about a minute. The mailbox read times out after 60 seconds
-of silence, and the whole job is cancelled after 15 minutes so that one hang
-cannot block the runs queued behind it.
+A run normally takes about a minute. The bot is stopped after 11 minutes, which
+leaves time to save its state and report the failure before the whole job is
+cancelled at 15. The mailbox read gives up after 60 seconds of silence and is
+tried twice.
 
 The workflow also takes manual runs (**Actions → job-alerts → Run workflow**):
 
@@ -226,7 +229,6 @@ The workflow also takes manual runs (**Actions → job-alerts → Run workflow**
 | `say` | post one message to the chat instead of running |
 | `check_chat` | check that the bot can post to a chat or channel |
 | `probe_ats` | look for live hiring boards across the watchlist |
-| `dump_linkedin` | inspect alert mail; its output is public on a public repo |
 | `date_posted`, `probe_jsearch` | JSearch only |
 
 ---
@@ -245,6 +247,7 @@ python -m jobradar [options]
 --demo                        use built-in fixture postings; no key, no network
 --doctor                      check credentials and connectivity, then exit
 --dump-linkedin               print the structure of your LinkedIn alert emails and exit
+                              (refused on GitHub Actions)
 --resolve-chat-id             print your Telegram chat id and exit
 --explain                     show why each posting is or is not a match; sends nothing
 --say TEXT                    send one message to TELEGRAM_CHAT_ID and exit
@@ -367,18 +370,26 @@ when.
 nothing at all — which is also what a total outage looks like. `watchdog.yml`
 runs on its own separate schedule and asks the one question `jobs.yml` cannot
 ask about itself: when did the bot last do anything? `seen.json`'s timestamp
-answers it. Both workflows depend on GitHub's scheduler, though, so the watchdog
-can itself run hours late.
+answers it, twice a day. Both workflows depend on GitHub's scheduler, though, and
+the watchdog can itself run hours late, so a run that ends a silence longer than
+`WATCHDOG_MAX_SILENCE_HOURS` (20, not counting Friday and Saturday) reports it
+too.
 
-A failed run also reports itself to the admin chat (a cancelled or timed-out one
-does not, which is the watchdog's job), and after
-`HEARTBEAT_AFTER_SILENT_RUNS` (8) runs in a row with nothing to send, the bot
-says so and lists what each source returned.
+A run that fails, times out, is cancelled or cannot save its state reports to
+the admin chat. After `HEARTBEAT_AFTER_SILENT_RUNS` (8) runs in a row with
+nothing to send, the bot says so and lists what each source returned.
 
-**A silent source is a bug, not a quiet week.** Sources report what they found
-rather than assuming a layout, because a parser that silently returns nothing
-is indistinguishable from a slow hiring week — the failure that hid a JSearch
-outage for four runs.
+**An empty source and a broken one are different results.** No recent alert mail
+is normal, and the run stays green. A refused login, a mailbox that cannot be
+read twice in a row, or alert mail with no jobs in it fails the run and tells
+the admin what to fix. The other sources are still delivered.
+
+**An interrupted run does not start over.** Each message is recorded as soon as
+Telegram accepts it, and the state is committed even when the run was stopped,
+so the next run continues from there. Delivery is at least once: Telegram has no
+way to recognise a repeat, so a run killed in the instant between sending and
+recording repeats that one message. Recording first would risk losing a job
+instead.
 
 ---
 
@@ -392,6 +403,7 @@ jobradar/
   config.py          every tunable, with comments
   filters.py         the seven layers + the years parser
   http.py            urllib JSON client, retries 429/5xx only
+  liveness.py        how long the bot has been quiet, weekends excluded
   log.py             logging setup
   notify.py          Telegram formatting and delivery
   state.py           SeenStore — seen.json
@@ -404,7 +416,8 @@ jobradar/
     demo.py          fixture source for --demo, and a worked extension example
 tests/
   test_filters.py    filters, picks, message format
-  test_state.py      seen.json, delivery, heartbeat, watchdog
+  test_state.py      seen.json, delivery, heartbeat
+  test_reliability.py  source failures, interrupted runs, workflow steps
   test_jsearch.py    JSearch client
 tools/
   probe_ats.py       find which ATS provider a company uses
@@ -414,7 +427,7 @@ tools/
   jobs.yml           the scheduled alert run
   probe-ats.yml      manual ATS discovery run
   watchdog.yml       liveness check, on its own schedule
-  tests.yml          test_filters.py on push and PR
+  tests.yml          every tests/test_*.py on push and PR
 ```
 
 Each test file is a plain script with no test runner: `python tests/test_state.py`.
